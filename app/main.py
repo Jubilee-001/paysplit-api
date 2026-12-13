@@ -4,13 +4,16 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from .db import engine
+from .routers import auth, webhooks
 
 logging.basicConfig(level=logging.INFO)
 
 app = FastAPI(title="PaySplit API", version="0.1.0")
+app.include_router(auth.router)
+app.include_router(webhooks.router)
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def root():
     return {"service": "PaySplit API", "docs": "/docs"}
 
