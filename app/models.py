@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from .db import Base
@@ -73,3 +73,61 @@ class PayIn(Base):
     amount_kobo: Mapped[int] = mapped_column(BigInteger)
     fee_kobo: Mapped[int] = mapped_column(BigInteger, default=0)
     received_at: Mapped[datetime] = now_col()
+
+class Beneficiary(Base):
+    __tablename__ = "beneficiaries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    bank_code: Mapped[str] = mapped_column(String(10))
+    account_number: Mapped[str] = mapped_column(String(10))
+    paystack_recipient_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = now_col()
+    __table_args__ = (UniqueConstraint("user_id", "bank_code", "account_number"),)
+
+
+class SplitRule(Base):
+    __tablename__ = "split_rules"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    label: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(10))            # fixed | percent
+    value: Mapped[int] = mapped_column(BigInteger)            # kobo, or basis points
+    priority: Mapped[int] = mapped_column(default=100)
+    beneficiary_id: Mapped[int | None] = mapped_column(ForeignKey("beneficiaries.id"))
+    savings_account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id"))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    __table_args__ = (
+        CheckConstraint("kind IN ('fixed','percent')", name="ck_rule_kind"),
+        CheckConstraint("value > 0", name="ck_rule_value_positive"),
+        CheckConstraint(
+            "(beneficiary_id IS NOT NULL)::int + (savings_account_id IS NOT NULL)::int = 1",
+            name="ck_rule_one_destination",
+        ),
+    )
+
+
+class SplitRun(Base):
+    __tablename__ = "split_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    cycle_key: Mapped[str] = mapped_column(String(40))        # e.g. "2026-12" or "payin:<ref>"
+    trigger: Mapped[str] = mapped_column(String(20))          # payin | schedule | manual
+    income_kobo: Mapped[int] = mapped_column(BigInteger)
+    unallocated_kobo: Mapped[int] = mapped_column(BigInteger, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="processing")
+    created_at: Mapped[datetime] = now_col()
+    __table_args__ = (UniqueConstraint("user_id", "cycle_key"),)  # a cycle can never run twice
+
+
+class Payout(Base):
+    __tablename__ = "payouts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    split_run_id: Mapped[int] = mapped_column(ForeignKey("split_runs.id"), index=True)
+    rule_id: Mapped[int] = mapped_column(ForeignKey("split_rules.id"))
+    amount_kobo: Mapped[int] = mapped_column(BigInteger)
+    reference: Mapped[str] = mapped_column(String(100), unique=True)  # also the Paystack transfer reference
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|success|failed|reversed|skipped
+    provider_transfer_code: Mapped[str | None] = mapped_column(String(64))
+    failure_reason: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = now_col()
