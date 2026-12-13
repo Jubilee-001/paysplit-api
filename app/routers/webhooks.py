@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..ledger import get_system_account, post_transaction
 from ..models import Account, PayIn, User, WebhookEvent
+from ..engine import KycRequired, NothingToSplit, run_split
 
 load_dotenv()
 router = APIRouter(tags=["webhooks"])
@@ -76,3 +77,7 @@ def handle_charge_success(db: Session, data: dict):
         [(income.id, -amount), (collection.id, amount)],
         meta={"fee_kobo": fee},
     )
+    try:
+        run_split(db, user, f"payin:{ref}", "payin", income_kobo=amount)
+    except (KycRequired, NothingToSplit) as exc:
+        log.info("split not run for pay-in %s: %s", ref, type(exc).__name__)
