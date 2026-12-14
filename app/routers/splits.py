@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, BackgroundTasks
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -6,6 +6,7 @@ from ..db import get_db
 from ..deps import get_current_user
 from ..engine import KycRequired, NothingToSplit, run_split
 from ..models import Payout, SplitRun, User
+from ..payouts import dispatch_pending
 
 router = APIRouter(prefix="/splits", tags=["splits"])
 
@@ -23,6 +24,7 @@ def serialize(db: Session, run: SplitRun) -> dict:
 @router.post("/run")
 def manual_run(
     response: Response,
+    background_tasks: BackgroundTasks,
     idempotency_key: str = Header(..., min_length=8, max_length=64),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -34,6 +36,7 @@ def manual_run(
     except NothingToSplit:
         raise HTTPException(409, "nothing to split: no available funds or no active rules")
     db.commit()
+    background_tasks.add_task(dispatch_pending)
     response.status_code = 201 if created else 200  # repeating the same key returns the same run
     return serialize(db, run)
 

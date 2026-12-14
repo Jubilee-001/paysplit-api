@@ -5,7 +5,7 @@ import logging
 import os
 
 from dotenv import load_dotenv
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..ledger import get_system_account, post_transaction
 from ..models import Account, PayIn, User, WebhookEvent
+from ..payouts import dispatch_pending, handle_transfer_event
 from ..engine import KycRequired, NothingToSplit, run_split
 
 load_dotenv()
@@ -31,6 +32,7 @@ def valid_signature(raw: bytes, signature: str | None) -> bool:
 @router.post("/webhooks/paystack")
 async def paystack_webhook(
     request: Request,
+    background_tasks: BackgroundTasks,
     x_paystack_signature: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
@@ -53,7 +55,10 @@ async def paystack_webhook(
 
     if event["event"] == "charge.success":
         handle_charge_success(db, data)
+    elif event["event"] in ("transfer.success", "transfer.failed", "transfer.reversed"):
+        handle_transfer_event(db, event["event"], data)
     db.commit()
+    background_tasks.add_task(dispatch_pending)  # send any newly reserved payouts after we have replied
     return {"received": True}
 
 
@@ -64,7 +69,8 @@ def handle_charge_success(db: Session, data: dict):
         log.warning("charge.success for unknown customer %s", code)
         return  # the raw event is kept in webhook_events for manual reconciliation
     amount, fee, ref = data["amount"], data.get("fees") or 0, data["reference"]
-    db.add(PayIn(user_id=user.id, provider_ref=ref, amount_kobo=amount, fee_kobo=fee))
+    pay_in = PayIn(user_id=user.id, provider_ref=ref, amount_kobo=amount, fee_kobo=fee)
+    db.add(pay_in)
     db.flush()  # provider_ref is unique: a second guard against crediting twice
     collection = db.scalar(
         select(Account).where(Account.user_id == user.id, Account.kind == "collection")
@@ -78,6 +84,6 @@ def handle_charge_success(db: Session, data: dict):
         meta={"fee_kobo": fee},
     )
     try:
-        run_split(db, user, f"payin:{ref}", "payin", income_kobo=amount)
+        run_split(db, user, f"payin:{ref}", "payin", pay_in_id=pay_in.id)
     except (KycRequired, NothingToSplit) as exc:
         log.info("split not run for pay-in %s: %s", ref, type(exc).__name__)

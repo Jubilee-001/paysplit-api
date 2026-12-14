@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from .allocation import Rule, allocate
 from .ledger import post_transaction
-from .models import Account, Payout, SplitRule, SplitRun, User
+from .models import Account, PayIn, Payout, SplitRule, SplitRun, User
 
 REQUIRE_KYC = os.getenv("REQUIRE_KYC", "true").lower() == "true"
 
@@ -27,8 +27,8 @@ def user_account(db: Session, user_id: int, kind: str, name: str) -> Account:
     return acct
 
 
-def run_split(db: Session, user: User, cycle_key: str, trigger: str, income_kobo: int | None = None):
-    """Idempotent per (user, cycle_key). Returns (run, created). Raises before writing anything."""
+def run_split(db: Session, user: User, cycle_key: str, trigger: str, pay_in_id: int | None = None):
+    """Idempotent per (user, cycle_key). Splits only pay-ins that no run has consumed yet."""
     if REQUIRE_KYC and user.kyc_status != "verified":
         raise KycRequired()
 
@@ -40,7 +40,11 @@ def run_split(db: Session, user: User, cycle_key: str, trigger: str, income_kobo
     if existing:
         return existing, False  # the same cycle never runs twice
 
-    income = collection.balance_kobo if income_kobo is None else income_kobo
+    q = select(PayIn).where(PayIn.user_id == user.id, PayIn.split_run_id.is_(None)).order_by(PayIn.id)
+    if pay_in_id is not None:
+        q = q.where(PayIn.id == pay_in_id)
+    pay_ins = db.scalars(q).all()
+    income = sum(p.amount_kobo for p in pay_ins)
     if income <= 0 or income > collection.balance_kobo:
         raise NothingToSplit()
     rules = db.scalars(select(SplitRule).where(SplitRule.user_id == user.id, SplitRule.active.is_(True))).all()
@@ -54,6 +58,8 @@ def run_split(db: Session, user: User, cycle_key: str, trigger: str, income_kobo
                    income_kobo=income, unallocated_kobo=unallocated, status="processing")
     db.add(run)
     db.flush()
+    for p in pay_ins:
+        p.split_run_id = run.id  # these pay-ins are now consumed
     in_flight = user_account(db, user.id, "in_flight", "In-flight payouts")
 
     pending = 0

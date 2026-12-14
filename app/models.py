@@ -72,6 +72,7 @@ class PayIn(Base):
     provider_ref: Mapped[str] = mapped_column(String(100), unique=True)
     amount_kobo: Mapped[int] = mapped_column(BigInteger)
     fee_kobo: Mapped[int] = mapped_column(BigInteger, default=0)
+    split_run_id: Mapped[int | None] = mapped_column(ForeignKey("split_runs.id"), index=True)
     received_at: Mapped[datetime] = now_col()
 
 class Beneficiary(Base):

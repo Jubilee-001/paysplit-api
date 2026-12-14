@@ -1,11 +1,12 @@
 import logging
 import app.routers.splits as splits
 
+
 from fastapi import FastAPI
 from sqlalchemy import text
 
 from .db import engine
-from .routers import auth, webhooks
+from .routers import auth, webhooks, internal
 
 logging.basicConfig(level=logging.INFO)
 
@@ -13,6 +14,7 @@ app = FastAPI(title="PaySplit API", version="0.1.0")
 app.include_router(auth.router)
 app.include_router(webhooks.router)
 app.include_router(splits.router)
+app.include_router(internal.router)
 
 
 @app.api_route("/", methods=["GET", "HEAD"])
