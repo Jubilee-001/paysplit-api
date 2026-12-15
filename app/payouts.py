@@ -80,7 +80,7 @@ def resolve_unknown(db: Session, payout: Payout, exc: monnify.ProviderError):
             return  # unknown: it stays pending, and retrying is safe because the reference is unique
         mark_failed(db, payout, str(exc))  # monnify rejected it and has no record of it
         return
-    apply_status(db, payout, data.get("status", "pending"), data.get("transfer_code"))
+    apply_status(db, payout, data["status"], data.get("transfer_code"), data.get("message"))
 
 
 def send_payout(db: Session, payout_id: int):
@@ -128,7 +128,7 @@ def reconcile_processing():
             if payout and payout.status == "processing":
                 try:
                     data = monnify.verify_transfer(payout.reference)
-                    apply_status(db, payout, data.get("status", "pending"), data.get("transfer_code"))
+                    apply_status(db, payout, data["status"], data.get("transfer_code"), data.get("message"))
                 except monnify.ProviderError as exc:
                     log.warning("verify failed for %s: %s", payout.reference, exc)
                 db.commit()
