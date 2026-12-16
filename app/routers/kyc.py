@@ -4,7 +4,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -14,7 +14,7 @@ from ..db import get_db
 from ..deps import get_current_user
 from ..limits import TIER_LIMIT_KOBO, used_today
 from ..models import KycVerification, User
-from ..notify import audit, notify
+from ..notify import audit, notify, send_pending_emails
 
 router = APIRouter(prefix="/kyc", tags=["kyc"])
 LIVENESS_MIN = float(os.getenv("LIVENESS_MIN", "80"))
@@ -69,7 +69,7 @@ def kyc_status(db: Session = Depends(get_db), user: User = Depends(get_current_u
 
 
 @router.post("/identity")
-def verify_identity(body: IdentityIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def verify_identity(body: IdentityIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     if user.kyc_tier >= 1:
         return payload(db, user)  # already verified: calling this again changes nothing
     if too_many_failures(db, user):
@@ -94,11 +94,12 @@ def verify_identity(body: IdentityIn, db: Session = Depends(get_db), user: User 
     record(db, user, body.id_type, "verified", tier=1, digits=body.id_number, h=h)
     user.kyc_status, user.kyc_tier = "verified", 1
     db.commit()
+    background_tasks.add_task(send_pending_emails)
     return payload(db, user)
 
 
 @router.post("/liveness")
-def verify_liveness(body: LivenessIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def verify_liveness(body: LivenessIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     if user.kyc_tier < 1:
         raise HTTPException(403, "verify your NIN or BVN first")
     if user.kyc_tier >= 2:
@@ -122,4 +123,5 @@ def verify_liveness(body: LivenessIn, db: Session = Depends(get_db), user: User 
     record(db, user, "liveness", "verified", tier=2)
     user.kyc_tier = 2
     db.commit()
+    background_tasks.add_task(send_pending_emails)
     return payload(db, user)
