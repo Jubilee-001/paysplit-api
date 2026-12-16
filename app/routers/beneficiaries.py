@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import get_current_user
 from ..models import Beneficiary, SplitRule, User
+from ..notify import audit
 
 router = APIRouter(prefix="/beneficiaries", tags=["beneficiaries"])
 
@@ -49,6 +50,8 @@ def create(body: BeneficiaryIn, db: Session = Depends(get_db), user: User = Depe
         raise HTTPException(409, "beneficiary already exists")
     row = Beneficiary(user_id=user.id, **body.model_dump())
     db.add(row)
+    db.flush()
+    audit(db, user.id, "beneficiary.create", "beneficiary", row.id)
     db.commit()
     return to_out(row)
 
@@ -80,4 +83,5 @@ def delete(beneficiary_id: int, db: Session = Depends(get_db), user: User = Depe
     if in_use:
         raise HTTPException(409, "beneficiary is used by a split rule")
     db.delete(row)
+    audit(db, user.id, "beneficiary.delete", "beneficiary", row.id)
     db.commit()

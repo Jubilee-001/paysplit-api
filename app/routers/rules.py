@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import get_current_user
 from ..models import Account, Beneficiary, SplitRule, User
+from ..notify import audit
 
 router = APIRouter(prefix="/rules", tags=["split rules"])
 BPS = 10_000
@@ -77,6 +78,8 @@ def create(body: RuleIn, db: Session = Depends(get_db), user: User = Depends(get
         raise HTTPException(422, "active percentage rules would exceed 100%")
     row = SplitRule(user_id=user.id, **body.model_dump())
     db.add(row)
+    db.flush()
+    audit(db, user.id, "rule.create", "split_rule", row.id, {"kind": row.kind, "value": row.value})
     db.commit()
     return row
 
@@ -105,6 +108,7 @@ def update(rule_id: int, body: RuleUpdate, db: Session = Depends(get_db), user: 
             raise HTTPException(422, "active percentage rules would exceed 100%")
     for key, val in changes.items():
         setattr(row, key, val)
+    audit(db, user.id, "rule.update", "split_rule", row.id, changes)
     db.commit()
     return row
 
@@ -113,4 +117,5 @@ def update(rule_id: int, body: RuleUpdate, db: Session = Depends(get_db), user: 
 def delete(rule_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     row = get_owned(db, user, rule_id)
     row.active = False  # soft delete: past payouts still reference this rule
+    audit(db, user.id, "rule.delete", "split_rule", row.id)
     db.commit()

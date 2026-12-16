@@ -6,6 +6,8 @@ from sqlalchemy.orm import Session
 from .allocation import Rule, allocate
 from .ledger import post_transaction
 from .models import Account, PayIn, Payout, SplitRule, SplitRun, User
+from .limits import TIER_LIMIT_KOBO, used_today
+from .notify import audit, naira, notify
 
 REQUIRE_KYC = os.getenv("REQUIRE_KYC", "true").lower() == "true"
 
@@ -29,7 +31,7 @@ def user_account(db: Session, user_id: int, kind: str, name: str) -> Account:
 
 def run_split(db: Session, user: User, cycle_key: str, trigger: str, pay_in_id: int | None = None):
     """Idempotent per (user, cycle_key). Splits only pay-ins that no run has consumed yet."""
-    if REQUIRE_KYC and user.kyc_status != "verified":
+    if REQUIRE_KYC and user.kyc_tier < 1:
         raise KycRequired()
 
     # Lock the user's collection account: concurrent runs for one user now queue up.
@@ -61,6 +63,8 @@ def run_split(db: Session, user: User, cycle_key: str, trigger: str, pay_in_id: 
     for p in pay_ins:
         p.split_run_id = run.id  # these pay-ins are now consumed
     in_flight = user_account(db, user.id, "in_flight", "In-flight payouts")
+    limit = TIER_LIMIT_KOBO.get(user.kyc_tier, 0) if REQUIRE_KYC else 10**15
+    remaining_limit = limit - used_today(db, user.id)
 
     pending = 0
     for a in allocs:
@@ -77,6 +81,11 @@ def run_split(db: Session, user: User, cycle_key: str, trigger: str, pay_in_id: 
             continue
         if a.amount_kobo == 0:
             continue
+        if a.amount_kobo > remaining_limit:
+            db.add(Payout(split_run_id=run.id, rule_id=rule.id, amount_kobo=0, reference=ref,
+                          status="skipped", failure_reason="daily limit reached for your verification tier"))
+            continue
+        remaining_limit -= a.amount_kobo
         db.add(Payout(split_run_id=run.id, rule_id=rule.id, amount_kobo=a.amount_kobo,
                       reference=ref, status="pending"))
         db.flush()
@@ -85,5 +94,10 @@ def run_split(db: Session, user: User, cycle_key: str, trigger: str, pay_in_id: 
         pending += 1
 
     run.status = "processing" if pending else "completed"
+    audit(db, user.id, "split_run.created", "split_run", run.id,
+          {"trigger": trigger, "income_kobo": income, "unallocated_kobo": unallocated}, actor="system")
+    if not pending:  # nothing goes to an outside account, so the run is already complete
+        notify(db, user.id, "split_completed", "Your salary split is done",
+               f"Run #{run.id} split {naira(income)} across your savings and balance.")
     db.flush()
     return run, True

@@ -6,6 +6,7 @@ from ..db import get_db
 from ..deps import get_current_user
 from ..engine import KycRequired, NothingToSplit, run_split
 from ..models import Payout, SplitRun, User
+from ..notify import audit
 from ..payouts import dispatch_pending
 
 router = APIRouter(prefix="/splits", tags=["splits"])
@@ -35,6 +36,7 @@ def manual_run(
         raise HTTPException(403, "complete identity verification before sending money")
     except NothingToSplit:
         raise HTTPException(409, "nothing to split: no available funds or no active rules")
+    audit(db, user.id, "split.manual_run", "split_run", run.id, {"created": created})
     db.commit()
     background_tasks.add_task(dispatch_pending)
     response.status_code = 201 if created else 200  # repeating the same key returns the same run

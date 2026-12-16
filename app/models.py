@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, Index, text,  func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from .db import Base
@@ -131,4 +131,47 @@ class Payout(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|success|failed|reversed|skipped
     provider_transfer_code: Mapped[str | None] = mapped_column(String(64))
     failure_reason: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = now_col()
+
+
+class KycVerification(Base):
+    __tablename__ = "kyc_verifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    id_type: Mapped[str] = mapped_column(String(12))              # nin | bvn | liveness
+    id_last4: Mapped[str | None] = mapped_column(String(4))
+    id_hash: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(12))               # verified | failed
+    tier_granted: Mapped[int] = mapped_column(default=0)
+    reason: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = now_col()
+    __table_args__ = (
+        Index("uq_kyc_verified_id_hash", "id_hash", unique=True,
+              postgresql_where=text("status = 'verified' AND id_hash IS NOT NULL")),
+    )
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(140))
+    body: Mapped[str] = mapped_column(String(1000))
+    email: Mapped[bool] = mapped_column(Boolean, default=True)
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    email_error: Mapped[str | None] = mapped_column(String(255))
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = now_col()
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)  # who the event is about
+    actor: Mapped[str] = mapped_column(String(20), default="user")                  # user | system | provider
+    action: Mapped[str] = mapped_column(String(60), index=True)
+    entity: Mapped[str | None] = mapped_column(String(40))
+    entity_id: Mapped[str | None] = mapped_column(String(60))
+    meta: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = now_col()

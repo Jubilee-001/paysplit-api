@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import get_current_user
 from ..models import Account, PasswordResetToken, User
+from ..notify import audit
 from ..security import (
     decode_token,
     hash_password,
@@ -50,6 +51,7 @@ def signup(body: Credentials, db: Session = Depends(get_db)):
     db.add(user)
     db.flush()
     db.add(Account(user_id=user.id, kind="collection", name="Collection account"))
+    audit(db, user.id, "auth.signup", "user", user.id)
     db.commit()
     return {"id": user.id, "email": user.email}
 
@@ -58,7 +60,11 @@ def signup(body: Credentials, db: Session = Depends(get_db)):
 def login(body: Credentials, db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == body.email.lower()))
     if not user or not verify_password(body.password, user.password_hash):
+        audit(db, user.id if user else None, "auth.login_failed", meta={"email": body.email.lower()[:3] + "***"})
+        db.commit()
         raise HTTPException(401, "invalid email or password")  # same message for both cases
+    audit(db, user.id, "auth.login", "user", user.id)
+    db.commit()
     return {
         "access_token": make_token(user.id, "access", 15),
         "refresh_token": make_token(user.id, "refresh", 60 * 24 * 7),
@@ -87,6 +93,7 @@ def forgot_password(body: ForgotBody, db: Session = Depends(get_db)):
                 expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
             )
         )
+        audit(db, user.id, "auth.password_reset_requested", "user", user.id)
         db.commit()
         log.info("RESET TOKEN for %s: %s", user.email, raw)  # TODO: send by email instead
     return {"message": "if that email exists, a reset link has been sent"}  # same answer either way
@@ -102,6 +109,7 @@ def reset_password(body: ResetBody, db: Session = Depends(get_db)):
     user = db.get(User, row.user_id)
     user.password_hash = hash_password(body.new_password)
     row.used_at = datetime.now(timezone.utc)
+    audit(db, user.id, "auth.password_reset", "user", user.id)
     db.commit()
     return {"message": "password updated"}
 

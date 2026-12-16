@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from .db import engine
-from .routers import auth, webhooks, internal, monnify_webhooks, reports
+from .routers import auth, webhooks, internal, monnify_webhooks, reports, kyc, notifications
 
 logging.basicConfig(level=logging.INFO)
 
@@ -17,7 +17,7 @@ app.include_router(splits.router)
 app.include_router(internal.router)
 app.include_router(monnify_webhooks.router)
 app.include_router(reports.router)
-
+app.include_router(kyc.router)
 
 @app.api_route("/", methods=["GET", "HEAD"])
 def root():

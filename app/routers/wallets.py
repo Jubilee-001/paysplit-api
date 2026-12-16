@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import get_current_user
 from ..models import Account, SplitRule, User
+from ..notify import audit
 
 router = APIRouter(prefix="/wallets", tags=["wallets"])
 
@@ -34,6 +35,8 @@ def get_owned(db: Session, user: User, wallet_id: int) -> Account:
 def create(body: WalletIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     row = Account(user_id=user.id, kind="savings", name=body.name)
     db.add(row)
+    db.flush()
+    audit(db, user.id, "wallet.create", "account", row.id)
     db.commit()
     return row
 
@@ -69,4 +72,5 @@ def delete(wallet_id: int, db: Session = Depends(get_db), user: User = Depends(g
     if db.scalar(select(SplitRule.id).where(SplitRule.savings_account_id == row.id).limit(1)):
         raise HTTPException(409, "wallet is used by a split rule")
     db.delete(row)
+    audit(db, user.id, "wallet.delete", "account", row.id)
     db.commit()

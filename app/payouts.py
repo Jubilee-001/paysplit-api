@@ -8,6 +8,8 @@ from .db import SessionLocal
 from .engine import user_account
 from .ledger import get_system_account, post_transaction
 from .models import Account, Beneficiary, Payout, SplitRule, SplitRun
+from .notify import audit, naira, notify, send_pending_emails
+
 
 log = logging.getLogger("paysplit")
 FINAL = ("success", "failed", "reversed", "skipped")
@@ -25,7 +27,15 @@ def refresh_run(db: Session, run: SplitRun):
     statuses = db.scalars(select(Payout.status).where(Payout.split_run_id == run.id)).all()
     if any(s not in FINAL for s in statuses):
         return
-    run.status = "completed" if all(s in ("success", "skipped") for s in statuses) else "partial"
+    final = "completed" if all(s in ("success", "skipped") for s in statuses) else "partial"
+    if run.status == final:
+        return
+    run.status = final
+    ok = sum(1 for s in statuses if s == "success")
+    note = "" if final == "completed" else " Some payouts failed or were skipped: check your payouts list."
+    notify(db, run.user_id, "split_completed", "Your salary split is done",
+           f"Run #{run.id} finished with {ok} of {len(statuses)} payouts successful.{note}")
+    audit(db, run.user_id, f"split_run.{final}", "split_run", run.id, actor="system")
 
 
 def mark_success(db: Session, payout: Payout, transfer_code: str | None = None):
@@ -37,6 +47,7 @@ def mark_success(db: Session, payout: Payout, transfer_code: str | None = None):
                      [(in_flight.id, -payout.amount_kobo), (paid_out.id, payout.amount_kobo)])
     payout.status = "success"
     payout.provider_transfer_code = transfer_code or payout.provider_transfer_code
+    audit(db, run.user_id, "payout.success", "payout", payout.id, {"reference": payout.reference}, actor="system")
     db.flush()
     refresh_run(db, run)
 
@@ -54,6 +65,13 @@ def mark_failed(db: Session, payout: Payout, reason: str | None, status: str = "
         return
     payout.status = status
     payout.failure_reason = (reason or status)[:255]
+    rule = db.get(SplitRule, payout.rule_id)
+    notify(db, run.user_id, "transfer_failed" if status == "failed" else "transfer_reversed",
+           "A payout did not go through" if status == "failed" else "A payout was reversed",
+           f"{naira(payout.amount_kobo)} for '{rule.label}' was not delivered ({payout.failure_reason}). "
+           "The money is back in your available balance.")
+    audit(db, run.user_id, f"payout.{status}", "payout", payout.id,
+          {"reference": payout.reference, "reason": payout.failure_reason}, actor="system")
     db.flush()
     refresh_run(db, run)
 
@@ -116,6 +134,7 @@ def dispatch_pending():
     for pid in ids:
         with SessionLocal() as db:
             send_payout(db, pid)
+            send_pending_emails()
 
 
 def reconcile_processing():
@@ -132,3 +151,4 @@ def reconcile_processing():
                 except monnify.ProviderError as exc:
                     log.warning("verify failed for %s: %s", payout.reference, exc)
                 db.commit()
+                send_pending_emails()
