@@ -1,0 +1,14 @@
+name: paysplit-cron
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run pay cycles, then dispatch payouts
+        run: |
+          curl -sS --fail-with-body --retry 2 --retry-all-errors -m 120 -X POST "${{ secrets.API_URL }}/internal/run-cycles" -H "x-cron-secret: ${{ secrets.CRON_SECRET }}"
+          echo
+          curl -sS --fail-with-body --retry 2 --retry-all-errors -m 120 -X POST "${{ secrets.API_URL }}/internal/dispatch" -H "x-cron-secret: ${{ secrets.CRON_SECRET }}"
