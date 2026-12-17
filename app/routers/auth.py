@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import get_current_user
 from ..models import Account, PasswordResetToken, User
-from ..notify import audit
+from ..notify import audit, send_email_now
 from ..security import (
     decode_token,
     hash_password,
@@ -82,7 +82,7 @@ def refresh(body: RefreshBody):
 
 
 @router.post("/forgot-password")
-def forgot_password(body: ForgotBody, db: Session = Depends(get_db)):
+def forgot_password(body: ForgotBody, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == body.email.lower()))
     if user:
         raw, hashed = new_reset_token()
@@ -95,7 +95,8 @@ def forgot_password(body: ForgotBody, db: Session = Depends(get_db)):
         )
         audit(db, user.id, "auth.password_reset_requested", "user", user.id)
         db.commit()
-        log.info("RESET TOKEN for %s: %s", user.email, raw)  # TODO: send by email instead
+        background_tasks.add_task(send_email_now, user.email, "Reset your PaySplit password",
+                                  f"Your reset code (valid 30 minutes): {raw}\nIf you did not ask for this, ignore this email.")
     return {"message": "if that email exists, a reset link has been sent"}  # same answer either way
 
 

@@ -1,6 +1,6 @@
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 import httpx
 from sqlalchemy import select
@@ -27,6 +27,22 @@ def audit(db: Session, user_id: int | None, action: str, entity: str | None = No
                     entity_id=None if entity_id is None else str(entity_id), meta=meta))
 
 
+def send_email_now(to: str, subject: str, text: str):
+    key = os.getenv("RESEND_API_KEY")
+    if not key:
+        log.warning("RESEND_API_KEY not set: email to %s not sent", to)
+        return
+    sender = os.getenv("EMAIL_FROM", "PaySplit <onboarding@resend.dev>")
+    try:
+        r = httpx.post("https://api.resend.com/emails", timeout=30,
+                       headers={"Authorization": f"Bearer {key}"},
+                       json={"from": sender, "to": [to], "subject": subject, "text": text})
+        if r.status_code >= 300:
+            log.warning("resend rejected email: %s", r.status_code)
+    except httpx.TransportError as exc:
+        log.warning("email failed: %s", exc)
+
+
 def send_pending_emails():
     key = os.getenv("RESEND_API_KEY")
     if not key:
@@ -34,7 +50,8 @@ def send_pending_emails():
     sender = os.getenv("EMAIL_FROM", "PaySplit <onboarding@resend.dev>")
     with SessionLocal() as db:
         ids = db.scalars(select(Notification.id).where(
-            Notification.email.is_(True), Notification.emailed_at.is_(None))
+            Notification.created_at > datetime.now(timezone.utc) - timedelta(hours=24))
+            .where(Notification.email.is_(True), Notification.emailed_at.is_(None))
             .order_by(Notification.id).limit(50)).all()
     for nid in ids:
         with SessionLocal() as db:
@@ -48,9 +65,10 @@ def send_pending_emails():
                                json={"from": sender, "to": [user.email], "subject": n.title, "text": n.body})
                 if r.status_code < 300:
                     n.emailed_at, n.email_error = datetime.now(timezone.utc), None
-                elif r.status_code < 500:  # permanent rejection (bad recipient, unverified domain): do not retry forever
-                    n.emailed_at, n.email_error = datetime.now(timezone.utc), f"resend {r.status_code}: {r.text[:150]}"
-                else:
+                elif r.status_code in (400, 422):  # permanent: invalid recipient or payload
+                    n.emailed_at = datetime.now(timezone.utc)
+                    n.email_error = f"resend {r.status_code}: {r.text[:150]}"
+                else:  # 401/403 (key problem), 429, 5xx: temporary, the next run retries
                     n.email_error = f"resend {r.status_code}"  # temporary: the next tick retries
             except httpx.TransportError as exc:
                 n.email_error = f"network: {exc}"[:255]
